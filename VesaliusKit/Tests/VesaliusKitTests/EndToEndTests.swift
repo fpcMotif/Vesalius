@@ -223,7 +223,7 @@ struct EndToEndTests {
 /// Runs the built `vesalius` with a controlled environment: the MCP profile and repository variables come only
 /// from the test, never from the shell that runs it.
 enum MCPProcess {
-    static func run(_ arguments: [String], environment: [String: String] = [:], input: String? = nil, timeout: TimeInterval = 120) throws -> CLI.Output {
+    static func run(_ arguments: [String], environment: [String: String] = [:], input: String? = nil, directory: URL = FileManager.default.temporaryDirectory, timeout: TimeInterval = 120) throws -> CLI.Output {
         _ = RepoFixture.home
         var base = ProcessInfo.processInfo.environment
         for key in ["VESALIUS_MCP_PROFILE", "VESALIUS_MCP_ALWAYS_LOAD", "VESALIUS_REPO", "CLAUDE_PROJECT_DIR"] { base[key] = nil }
@@ -231,7 +231,7 @@ enum MCPProcess {
         let process = Process()
         process.executableURL = CLI.executable
         process.arguments = arguments
-        process.currentDirectoryURL = FileManager.default.temporaryDirectory
+        process.currentDirectoryURL = directory
         process.environment = base.merging(environment) { $1 }
         let out = Pipe(), err = Pipe(), stdin = Pipe()
         process.standardOutput = out

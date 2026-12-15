@@ -71,9 +71,14 @@ struct GlobalOptions: ParsableArguments {
         return RepositoryEngine.locateRepository(from: URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
     }
 
+    func projectURL() throws -> URL {
+        guard repo == nil else { return repositoryURL() }
+        return try RepositoryEngine.locateProject(from: URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
+    }
+
     /// Opens the engine and brings the index up to date unless `--no-refresh`.
     func engine() async throws -> RepositoryEngine {
-        let engine = try RepositoryEngine(repository: repositoryURL())
+        let engine = try RepositoryEngine(repository: projectURL())
         if noRefresh {
             guard engine.isIndexed else { throw EngineError.notIndexed(engine.root.path) }
             return engine
@@ -216,7 +221,7 @@ struct Index: AsyncParsableCommand {
 
     func run() async throws {
         try await global.run {
-            let url = path.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, relativeTo: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)).standardizedFileURL } ?? global.repositoryURL()
+            let url = try path.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, relativeTo: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)).standardizedFileURL } ?? global.projectURL()
             let engine = try RepositoryEngine(repository: url)
             var options = IndexOptions(computeEmbeddings: !noEmbeddings, gitChurn: !noHistory)
             options.scan.userExclusions = exclude
@@ -299,7 +304,7 @@ struct MCP: AsyncParsableCommand {
         let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         let profile = profile ?? MCPProfile.from(environment: environment) { FileHandle.standardError.write(Data("[vesalius] \($0)\n".utf8)) }
         let catalog = MCPToolCatalog(profile: profile, alwaysLoad: AlwaysLoadOverride.from(environment: environment))
-        await MCPServer(repository: Self.repository(flag: repo, environment: environment, directory: directory), catalog: catalog).run()
+        await MCPServer(repository: Self.servedRepository(flag: repo, environment: environment, directory: directory), catalog: catalog).run()
     }
 
     /// `--repo`, else `VESALIUS_REPO`, else `CLAUDE_PROJECT_DIR` (Claude Code sets it for stdio servers), else the
@@ -312,6 +317,12 @@ struct MCP: AsyncParsableCommand {
         if let repository = environment["VESALIUS_REPO"], !repository.isEmpty { return absolute(repository) }
         if let project = environment["CLAUDE_PROJECT_DIR"], !project.isEmpty { return RepositoryEngine.locateRepository(from: absolute(project)) }
         return RepositoryEngine.locateRepository(from: directory)
+    }
+
+    static func servedRepository(flag: String?, environment: [String: String], directory: URL) -> URL? {
+        let root = repository(flag: flag, environment: environment, directory: directory)
+        let isPinned = [flag, environment["VESALIUS_REPO"]].contains { $0?.isEmpty == false }
+        return isPinned || !RepositoryEngine.isTooBroad(root) ? root : nil
     }
 }
 

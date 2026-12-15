@@ -66,17 +66,29 @@ public final class RepositoryEngine: @unchecked Sendable {
     /// index, else the git top level, else the directory itself.
     public static func locateRepository(from directory: URL) -> URL {
         var cursor = IndexLocation.canonicalRoot(directory)
-        var gitRoot: URL?
         for _ in 0..<40 {
+            if isTooBroad(cursor) { break }
             if IndexLocation(repositoryRoot: cursor).hasIndex { return cursor }
-            if gitRoot == nil, FileManager.default.fileExists(atPath: cursor.appendingPathComponent(".git").path) {
-                gitRoot = cursor
-            }
+            if FileManager.default.fileExists(atPath: cursor.appendingPathComponent(".git").path) { return cursor }
             let parent = cursor.deletingLastPathComponent()
             if parent.path == cursor.path { break }
             cursor = parent
         }
-        return gitRoot ?? IndexLocation.canonicalRoot(directory)
+        return IndexLocation.canonicalRoot(directory)
+    }
+
+    public static func isTooBroad(_ directory: URL) -> Bool {
+        let path = IndexLocation.canonicalRoot(directory).path
+        let home = IndexLocation.canonicalRoot(URL(fileURLWithPath: NSHomeDirectory())).path
+        return path == "/" || path == home || home.hasPrefix(path + "/")
+    }
+
+    public static func locateProject(from directory: URL) throws -> URL {
+        let root = locateRepository(from: directory)
+        guard !isTooBroad(root) else {
+            throw EngineError.invalidQuery("\(root.path) is not a project, so Vesalius won't index it. Name a folder inside a project.")
+        }
+        return root
     }
 
     public var isIndexed: Bool {
