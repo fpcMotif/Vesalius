@@ -30,7 +30,10 @@ extension MCPTool {
     /// What tools/list sends: the v2 text once the tool's engine has shipped.
     public var description: String { isV2 ? descriptionV2 : descriptionShim }
 
-    public var inputSchema: JSONValue {
+    public var inputSchema: JSONValue { inputSchema(adding: []) }
+
+    func inputSchema(adding extra: [ToolParameter]) -> JSONValue {
+        let parameters = extra + parameters
         var object: [String: JSONValue] = [
             "type": .string("object"),
             "properties": .object(Dictionary(uniqueKeysWithValues: parameters.map { ($0.name, $0.schema) })),

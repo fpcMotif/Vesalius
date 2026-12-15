@@ -14,21 +14,20 @@ public final class MCPServer: Sendable {
 
     public let repository: URL?
     public let catalog: MCPToolCatalog
-    private let coordinator: IndexCoordinator?
+    private let coordinators: IndexCoordinators
     private let output: LineWriter
     private let log: LineWriter
     private let toolsList: JSONValue
     private let instructions: String
 
-    static let noRepository = "This server was started outside any project, so there is nothing to index. Start `vesalius mcp` with --repo <path> (or set VESALIUS_REPO), or run it inside a repository."
-
     public init(repository: URL?, catalog: MCPToolCatalog = MCPToolCatalog(), output: FileHandle = .standardOutput, log: FileHandle = .standardError) {
         self.repository = repository
+        let catalog = repository == nil ? catalog.namingRepository() : catalog
         self.catalog = catalog
         self.output = LineWriter(output)
         let logWriter = LineWriter(log)
         self.log = logWriter
-        self.coordinator = repository.map { root in IndexCoordinator(repository: root) { logWriter.write("[vesalius] " + $0) } }
+        self.coordinators = IndexCoordinators { logWriter.write("[vesalius] " + $0) }
         self.toolsList = .object(["tools": catalog.listings])
         self.instructions = catalog.instructions
     }
@@ -36,7 +35,7 @@ public final class MCPServer: Sendable {
     /// Serves requests until stdin closes, then waits for the tool calls still running.
     public func run(input: FileHandle = .standardInput) async {
         signal(SIGPIPE, SIG_IGN)
-        logLine("vesalius MCP server \(Self.version), \(repository.map { "repository \($0.path)" } ?? "no repository"), profile \(catalog.profile.rawValue), deferred: \(catalog.deferredTools.joined(separator: ", "))")
+        logLine("vesalius MCP server \(Self.version), \(repository.map { "repository \($0.path)" } ?? "no repository (each call names one)"), profile \(catalog.profile.rawValue), deferred: \(catalog.deferredTools.joined(separator: ", "))")
         if let alwaysLoad = catalog.alwaysLoad {
             let unknown = alwaysLoad.subtracting(catalog.tools.map(\.name))
             if !unknown.isEmpty { logLine("\(AlwaysLoadOverride.environmentKey): no tool named \(unknown.sorted().joined(separator: ", "))") }
@@ -122,11 +121,12 @@ public final class MCPServer: Sendable {
         let started = Date()
         var output: ToolOutput
         var engine: RepositoryEngine?
-        if let problem = MCPToolCatalog.validate(arguments, for: tool) {
+        let missing = repository == nil ? MCPToolCatalog.repositoryParameter.problem(with: arguments["repo"]) : nil
+        if let problem = missing ?? MCPToolCatalog.validate(arguments, for: tool) {
             output = .error(problem)
         } else {
             do {
-                guard let coordinator else { throw EngineError.invalidQuery(Self.noRepository) }
+                let coordinator = coordinators.coordinator(for: try repository ?? IndexCoordinators.project(at: arguments["repo"]?.stringValue ?? ""))
                 let prepared = try await coordinator.prepare()
                 if Task.isCancelled {
                     logLine("\(name) cancelled")

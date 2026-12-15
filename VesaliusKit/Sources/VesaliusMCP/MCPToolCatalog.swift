@@ -9,6 +9,9 @@ public struct MCPToolCatalog: Sendable {
     /// `VESALIUS_MCP_ALWAYS_LOAD`: exactly these tools load up front. Nil leaves it to the gates.
     public let alwaysLoad: Set<String>?
     public let tools: [any MCPTool]
+    public private(set) var namesRepository = false
+
+    static let repositoryParameter = ToolParameter("repo", .string, description: "Absolute path of the project to ask about: its root or any folder inside it.", required: true)
 
     public init(profile: MCPProfile = .default, alwaysLoad: Set<String>? = nil) {
         self.profile = profile
@@ -16,6 +19,12 @@ public struct MCPToolCatalog: Sendable {
         var tools: [any MCPTool] = [UsagesTool(), FeatureMapTool(), ArchitectureTool(), DependencyCyclesTool(), OutlineTool()]
         if profile == .full { tools.append(RepoReportTool()) }
         self.tools = tools
+    }
+
+    func namingRepository() -> MCPToolCatalog {
+        var copy = self
+        copy.namesRepository = true
+        return copy
     }
 
     public func tool(named name: String) -> (any MCPTool)? {
@@ -47,7 +56,7 @@ public struct MCPToolCatalog: Sendable {
         return .object([
             "name": .string(tool.name),
             "description": .string(tool.description),
-            "inputSchema": tool.inputSchema,
+            "inputSchema": tool.inputSchema(adding: namesRepository ? [Self.repositoryParameter] : []),
             "annotations": .object([
                 "title": .string(tool.title), "readOnlyHint": .bool(true), "destructiveHint": .bool(false),
                 "idempotentHint": .bool(true), "openWorldHint": .bool(false),
@@ -64,8 +73,9 @@ public struct MCPToolCatalog: Sendable {
     /// ones, and when Grep is the better tool. Claims about completeness appear only once `usages` makes them.
     public var instructions: String {
         let claims = UsagesTool.claimsCompleteness
-        var lines = ["Vesalius is a precomputed code graph of this repo (resolved references, build targets, tests)."
+        var lines = ["Vesalius is a precomputed code graph of \(namesRepository ? "the project you name" : "this repo") (resolved references, build targets, tests)."
             + (claims ? " Results give file:line + code plus a completeness line, so you rarely need Grep or Read afterwards." : "")]
+        if namesRepository { lines.append("Pass `repo`, the absolute path of the project, with every call; paths in `target` are relative to it.") }
         lines += [
             "- who calls X / where is X used / which files use, import or depend on X -> usages(target)",
             "- rename, change or remove X; what must be updated; which tests to run -> usages(target, change)",
