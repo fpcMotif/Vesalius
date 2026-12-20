@@ -117,7 +117,7 @@ final class IndexingPipeline: @unchecked Sendable {
                 if case .write = file.outcome { return stored[file.path]?.id }
                 return nil
             }
-            affectedNames.formUnion(try namesDefined(in: existingIDs))
+            let definitionsBefore = try definitions(in: existingIDs)
 
             try store.db.transaction {
                 for file in prepared {
@@ -131,14 +131,24 @@ final class IndexingPipeline: @unchecked Sendable {
                         changedFileIDs.insert(id)
                         if stored[record.path] == nil { added += 1 } else { changed += 1 }
                         if record.parseStatus == "failed" { failed += 1 }
-                        for symbol in analysis?.symbols ?? [] { affectedNames.insert(symbol.name) }
-                        for entry in analysis?.exportedNames ?? [] {
-                            affectedNames.insert(String(entry.split(separator: "=").first ?? Substring(entry)))
+                        if stored[record.path] == nil {
+                            for symbol in analysis?.symbols ?? [] { affectedNames.insert(symbol.name) }
+                            for entry in analysis?.exportedNames ?? [] {
+                                affectedNames.insert(String(entry.split(separator: "=").first ?? Substring(entry)))
+                            }
                         }
                     case .unreadable(let path, let reason):
                         failed += 1
                         if warnings.count < 50 { warnings.append("\(path): \(reason)") }
                     }
+                }
+            }
+            let definitionsAfter = try definitions(in: existingIDs)
+            for id in existingIDs {
+                let old = definitionsBefore[id] ?? Definitions(), new = definitionsAfter[id] ?? Definitions()
+                if old.fingerprint != new.fingerprint {
+                    affectedNames.formUnion(old.names)
+                    affectedNames.formUnion(new.names)
                 }
             }
             completed += batch.count
@@ -263,6 +273,33 @@ final class IndexingPipeline: @unchecked Sendable {
     /// file is parsed again even though its content did not change.
     static func extractorFingerprint(_ registry: AnalyzerRegistry) -> String {
         registry.analyzers.map { "\($0.identifier)@\($0.version)" }.joined(separator: ",")
+    }
+
+    private struct Definitions {
+        var names = Set<String>()
+        var symbolRows: [String] = []
+        var exportRows: [String] = []
+        var fingerprint: String { symbolRows.joined(separator: "\n") + "\u{1}" + exportRows.joined(separator: "\n") }
+    }
+
+    private func definitions(in fileIDs: [Int64]) throws -> [Int64: Definitions] {
+        guard !fileIDs.isEmpty else { return [:] }
+        var result: [Int64: Definitions] = [:]
+        try store.db.forEach("""
+            SELECT file_id, name, quote(qualified_name) || quote(kind) || quote(is_exported) || quote(attributes) || quote(is_local)
+                || quote(visibility) || quote(selector) || quote(param_flags) || quote(param_types) || quote(declared_type)
+                || quote(declared_type_ref IS NOT NULL) || quote(inherits) || quote(signature) || quote(depth)
+                || quote(setter_visibility) || quote(conditions)
+            FROM symbols WHERE file_id IN (\(fileIDs.sqlList)) ORDER BY id
+            """) { row in
+            result[row.int64(0), default: Definitions()].names.insert(row.string(1))
+            result[row.int64(0), default: Definitions()].symbolRows.append(row.string(2))
+        }
+        try store.db.forEach("SELECT file_id, exported_name, quote(exported_name) || quote(local_name) FROM exports WHERE file_id IN (\(fileIDs.sqlList)) ORDER BY rowid") { row in
+            result[row.int64(0), default: Definitions()].names.insert(row.string(1))
+            result[row.int64(0), default: Definitions()].exportRows.append(row.string(2))
+        }
+        return result
     }
 
     private func namesDefined(in fileIDs: [Int64]) throws -> Set<String> {

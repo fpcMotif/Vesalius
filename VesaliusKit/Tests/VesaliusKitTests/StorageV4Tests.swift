@@ -289,6 +289,39 @@ struct StorageV4Tests {
         #expect(!engine.refreshCachesIfIndexChanged())
     }
 
+    @Test("An edit that keeps a file's declarations does not re-link other files' references to those names")
+    func unchangedDeclarationsSkipRelinking() async throws {
+        let files = [
+            "Sources/A/Widget.swift": "struct Widget {\n    func run() {}\n}\n",
+            "Sources/A/Other.swift": "struct Other {\n    func run() {}\n}\n",
+            "Sources/A/Caller.swift": "func go() {\n    Other().run()\n    Other().run()\n}\n",
+        ]
+        let (engine, root) = try await RepoFixture.indexed(files, name: "relink")
+        let store = try engine.store()
+        func processed() throws -> Int {
+            let json = try #require(store.meta("link_stats"))
+            let object = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+            return try #require(object["processed"] as? Int)
+        }
+        func callerTargetsOther() throws -> Int {
+            try store.db.scalarInt("""
+                SELECT COUNT(*) FROM refs r JOIN files f ON f.id = r.file_id JOIN files t ON t.id = r.target_file_id
+                WHERE f.path = 'Sources/A/Caller.swift' AND r.name = 'run' AND t.path = 'Sources/A/Other.swift'
+                """)
+        }
+        #expect(try callerTargetsOther() == 2)
+
+        try RepoFixture.write("struct Widget {\n    func run() {}\n    // note\n}\n", to: "Sources/A/Widget.swift", in: root)
+        try await engine.index(options: RepoFixture.fastOptions)
+        #expect(try processed() == 0)
+        #expect(try callerTargetsOther() == 2)
+
+        try RepoFixture.write("struct Widget {\n    func walk() {}\n}\n", to: "Sources/A/Widget.swift", in: root)
+        try await engine.index(options: RepoFixture.fastOptions)
+        #expect(try processed() >= 2)
+        #expect(try callerTargetsOther() == 2)
+    }
+
     // MARK: Concurrency
 
     @Test("The index lock admits one holder at a time")
